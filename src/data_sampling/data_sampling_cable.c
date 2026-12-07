@@ -14,9 +14,6 @@
 #define LED_ON 1
 #define LED_OFF 0
 
-// fall detection alg
-#include "fall_detector_samp.h"
-
 // message definition
 #define MY_MESSAGE "CLIENT: Message sent to the server"
 #define RECURRING_MESSAGE "recurring call"
@@ -47,9 +44,6 @@
 #include "icm20648.h"   // For IMU
 
 /*---------------------------------------------------------------------------*/
-// Instancia del detector de caídas
-static fall_detector_t fall_detector;
-
 PROCESS(udp_client_proc, "client proc");
 AUTOSTART_PROCESSES(&udp_client_proc);
 
@@ -129,7 +123,7 @@ void sensorSetup(void) {
 /*---------------------------------------------------------------------------*/
 PROCESS_THREAD(udp_client_proc, ev, data)
 {
-    static int sample_index = 0;
+    static int buffer_control_aux = 0;
     static uint8_t is_imu_success = 0;
 
     static struct etimer setup_timer;
@@ -140,7 +134,7 @@ PROCESS_THREAD(udp_client_proc, ev, data)
 
     PROCESS_BEGIN();
 
-    printf("Testing position setup\n");
+    printf("Start sampling wait\n");
 
     etimer_set(&setup_timer, CLOCK_SECOND * 5);
     PROCESS_WAIT_EVENT_UNTIL(etimer_expired(&setup_timer));
@@ -148,69 +142,51 @@ PROCESS_THREAD(udp_client_proc, ev, data)
 
     printf("Wait finished. Starting IMU setup...\n");
 
+    // LLAMADA CLAVE: Pasar 0 para NO aplicar bias fijo
     is_imu_success = imuSetup(0);
 
     if (is_imu_success) {
-        fall_detector_init(&fall_detector);
+        printf("IMU setup successful. Starting %d live samples\n", SAMPLE_SIZE);
 
-        printf("IMU setup successful. Starting live sampling & fall detection...\n");
-
+        // 2 second wait before meassuring
         etimer_set(&setup_timer, CLOCK_SECOND * 2);
         PROCESS_WAIT_EVENT_UNTIL(etimer_expired(&setup_timer));
         etimer_stop(&setup_timer);
 
-        // Cabecera CSV para guardar directamente en archivo si se requiere
-        printf("#CSV_HEADER:sample,accel_raw,gyro_raw,accel_mean,gyro_mean,accel_jump,gyro_jump,state,fall_evt,still_evt\n");
-
         etimer_set(&imu_poll_timer, CLOCK_SECOND / 50);
 
-        while (1) {
+        while (buffer_control_aux < SAMPLE_SIZE) {
             PROCESS_WAIT_EVENT_UNTIL(etimer_expired(&imu_poll_timer));
 
+            // Leer registros actualizados
             if (ICM20648_accelDataRead(accel) == ICM20648_OK &&
                 ICM20648_gyroDataRead(gyro) == ICM20648_OK) {
 
                 float a_mag = my_sqrt(accel[0]*accel[0] + accel[1]*accel[1] + accel[2]*accel[2]);
                 float g_mag = my_sqrt(gyro[0]*gyro[0] + gyro[1]*gyro[1] + gyro[2]*gyro[2]);
 
-                bool fall_event = false;
-                bool stillness_event = false;
-                fall_metrics_t metrics;
+                buffer_control_aux++;
 
-                // Evaluar la muestra obteniendo las métricas internas
-                fall_detector_process_sample(&fall_detector, a_mag, g_mag,
-                                              &fall_event, &stillness_event, &metrics);
+                int a_int = (int)a_mag;
+                int a_frac = (int)((a_mag - a_int) * 100);
+                if (a_frac < 0) a_frac = -a_frac;
 
-                sample_index++;
+                int g_int = (int)g_mag;
+                int g_frac = (int)((g_mag - g_int) * 100);
+                if (g_frac < 0) g_frac = -g_frac;
 
-                // IMPRESIÓN FORMATO DATA PARA PLOTEO (Separado por comas)
-                // Formato: DATA,sample,accel,gyro,accel_mean,gyro_mean,accel_jump,gyro_jump,state,fall_evt,still_evt
-                printf("DATA,%d,%d.%02d,%d.%02d,%d.%02d,%d.%02d,%d.%02d,%d.%02d,%d,%d,%d\n",
-                       sample_index,
-                       (int)a_mag, (int)(float_abs(a_mag - (int)a_mag) * 100),
-                       (int)g_mag, (int)(float_abs(g_mag - (int)g_mag) * 100),
-                       (int)metrics.accel_curr_mean, (int)(float_abs(metrics.accel_curr_mean - (int)metrics.accel_curr_mean) * 100),
-                       (int)metrics.gyro_curr_mean,  (int)(float_abs(metrics.gyro_curr_mean  - (int)metrics.gyro_curr_mean)  * 100),
-                       (int)metrics.accel_jump,      (int)(float_abs(metrics.accel_jump      - (int)metrics.accel_jump)      * 100),
-                       (int)metrics.gyro_jump,       (int)(float_abs(metrics.gyro_jump       - (int)metrics.gyro_jump)       * 100),
-                       metrics.current_state,
-                       fall_event ? 1 : 0,
-                       stillness_event ? 1 : 0);
-
-                if (fall_event) {
-                    printf("[ALERTA 1] ¡Caída/Salto brusco detectado! (Muestra %d)\n", sample_index);
-                }
-
-                if (stillness_event) {
-                    printf("[ALERTA 2] Persona inmóvil post-caída confirmada. (Muestra %d)\n", sample_index);
-                }
+                printf("Sample number %d: accel = %d.%02d gyro = %d.%02d\n",
+                       buffer_control_aux, a_int, a_frac, g_int, g_frac);
             }
 
             etimer_reset(&imu_poll_timer);
         }
 
         etimer_stop(&imu_poll_timer);
+        printf("Sampling finished. Total samples taken: %d\n", buffer_control_aux);
     }
 
     PROCESS_END();
 }
+
+/*---------------------------------------------------------------------------*/
