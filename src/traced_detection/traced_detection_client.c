@@ -181,8 +181,9 @@ void sensorSetup(void) {
 PROCESS_THREAD(udp_client_proc, ev, data)
 {
     // buffer data, 60 sample window
-    float buffer_gyro[60];
-    float buffer_accel[60];
+    static float buffer_gyro[60];
+    static float buffer_accel[60];
+    static float buffer_freefall[60];
 
     // control auxialries
     char buffer_control_aux = 0;
@@ -323,26 +324,19 @@ PROCESS_THREAD(udp_client_proc, ev, data)
                 } else if (freefall_seen && ((now - freefall_time) > (CLOCK_SECOND * 6) / 10)) {
                     freefall_seen = 0;
                 }
+                buffer_freefall[buffer_control_aux] = freefall_seen; //
 
                 // Trigger if impact + rotation spike occurs (and cooldown has passed) (2nd phase. Impact)
-                uint8_t impact_event = (a_mag > ACCEL_IMPACT_THRESHOLD_G) &&
-                                    (g_mag > GYRO_ROTATION_THRESHOLD_DPS);
+                uint8_t impact_event =  (a_mag > ACCEL_IMPACT_THRESHOLD_G) &&
+                                        (g_mag > GYRO_ROTATION_THRESHOLD_DPS);
 
+                // Detection Logic
                 if (
+                    // check averages and spikes over the last 60 samples (1.2 seconds)
                     impact_event &&
                     (last_fall_alert_time == 0 || ((now - last_fall_alert_time) > FALL_COOLDOWN_TICKS))
                 ) {
-
-                    last_fall_alert_time = now;
-                    freefall_seen = 0;
-
-                    printf(
-                        "CLIENT [ALERT][Time: %lu s]: Fall detected! |a|=%d.%02d g |w|=%d dps\n",
-                        (unsigned long)(now / CLOCK_SECOND),
-                        (int)a_mag,
-                        (int)((a_mag - (int)a_mag) * 100.0f),
-                        (int)g_mag
-                    );
+                    // for logic I need to sample actual falls first
 
                     // send message to server
                     simple_udp_sendto(&udp_conn, FALL_MSG, sizeof(FALL_MSG), &dest_address);
